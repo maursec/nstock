@@ -57,7 +57,7 @@ python ml/simulator.py                  # 3. fake devices
 
 Drop `--dry-run` to update the real backend. The backend must be running at `http://127.0.0.1:8000` with the database loaded. When the backend is up, the simulator also loads its starting stock from it.
 
-Settings can be changed with environment variables: `MQTT_HOST`, `MQTT_PORT` and `NSTOCK_API_URL`.
+Settings can be changed with environment variables: `MQTT_HOST`, `MQTT_PORT`, `NSTOCK_API_URL`, and the login the listener uses, `NSTOCK_EMAIL` and `NSTOCK_PASSWORD` (default: the demo owner from the seed, `maria@nstock.test` / `nstock-demo`). The listener needs an owner login because shelf corrections use `PUT /products`.
 
 Useful simulator options:
 
