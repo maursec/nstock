@@ -3,6 +3,12 @@ from pydantic import BaseModel
 from fastapi.middleware.cors import CORSMiddleware
 from backend.database import get_db_connection
 from uuid import uuid4
+import csv
+import io
+from fastapi.responses import StreamingResponse
+from reportlab.lib import colors
+from reportlab.lib.pagesizes import landscape, letter
+from reportlab.platypus import SimpleDocTemplate, Table, TableStyle, Paragraph, Spacer
 from backend.auth import (
     verify_password,
     create_access_token,
@@ -906,3 +912,259 @@ def get_reorder_recommendations():
         )
 
     return products
+
+@app.get("/reports/slow-movers", dependencies=[Depends(get_current_user)])
+def get_slow_movers():
+    connection = get_db_connection()
+    cursor = connection.cursor(dictionary=True)
+
+    try:
+        cursor.execute("""
+            SELECT
+                p.product_id,
+                p.sku,
+                p.name,
+                s.on_hand,
+                COALESCE(SUM(
+                    CASE
+                        WHEN m.created_at >= CURDATE() - INTERVAL 30 DAY
+                        THEN -m.quantity
+                    END
+                ), 0) AS sold_30d,
+                MAX(m.created_at) AS last_sale
+            FROM products p
+            JOIN product_stock s
+                ON s.product_id = p.product_id
+            LEFT JOIN stock_movements m
+                ON m.product_id = p.product_id
+                AND m.movement_type = 'sale'
+            WHERE p.is_active = TRUE
+                AND s.on_hand > 0
+            GROUP BY p.product_id, p.sku, p.name, s.on_hand
+            HAVING sold_30d <= 2
+            ORDER BY sold_30d, last_sale
+        """)
+
+        return cursor.fetchall()
+
+    finally:
+        cursor.close()
+        connection.close()
+
+@app.get("/reports/turnover", dependencies=[Depends(get_current_user)])
+def get_inventory_turnover():
+    connection = get_db_connection()
+    cursor = connection.cursor(dictionary=True)
+
+    try:
+        cursor.execute("""
+            SELECT
+                p.product_id,
+                p.sku,
+                p.name,
+                COALESCE(SUM(
+                    CASE
+                        WHEN m.movement_type = 'sale'
+                        AND m.created_at >= CURDATE() - INTERVAL 90 DAY
+                        THEN -m.quantity
+                    END
+                ), 0) AS sold_90d,
+                COALESCE(SUM(
+                    CASE
+                        WHEN m.created_at < CURDATE() - INTERVAL 90 DAY
+                        THEN m.quantity
+                    END
+                ), 0) AS on_hand_start,
+                COALESCE(SUM(m.quantity), 0) AS on_hand_now,
+                ROUND(
+                    COALESCE(SUM(
+                        CASE
+                            WHEN m.movement_type = 'sale'
+                            AND m.created_at >= CURDATE() - INTERVAL 90 DAY
+                            THEN -m.quantity
+                        END
+                    ), 0)
+                    / NULLIF((
+                        COALESCE(SUM(
+                            CASE
+                                WHEN m.created_at < CURDATE() - INTERVAL 90 DAY
+                                THEN m.quantity
+                            END
+                        ), 0)
+                        + COALESCE(SUM(m.quantity), 0)
+                    ) / 2, 0), 2
+                ) AS turnover_90d
+            FROM products p
+            LEFT JOIN stock_movements m
+                ON m.product_id = p.product_id
+            WHERE p.is_active = TRUE
+            GROUP BY p.product_id, p.sku, p.name
+            ORDER BY turnover_90d DESC
+        """)
+
+        return cursor.fetchall()
+
+    finally:
+        cursor.close()
+        connection.close()    
+
+@app.get("/reports/slow-movers/csv", dependencies=[Depends(get_current_user)])
+def export_slow_movers_csv():
+    products = get_slow_movers()
+
+    output = io.StringIO()
+
+    writer = csv.DictWriter(
+        output,
+        fieldnames=[
+            "product_id",
+            "sku",
+            "name",
+            "on_hand",
+            "sold_30d",
+            "last_sale"
+        ]
+    )
+
+    writer.writeheader()
+    writer.writerows(products)
+
+    output.seek(0)
+
+    return StreamingResponse(
+        iter([output.getvalue()]),
+        media_type="text/csv",
+        headers={
+            "Content-Disposition": "attachment; filename=slow_movers.csv"
+        }
+    )
+
+@app.get("/reports/turnover/csv", dependencies=[Depends(get_current_user)])
+def export_turnover_csv():
+    products = get_inventory_turnover()
+
+    output = io.StringIO()
+
+    writer = csv.DictWriter(
+        output,
+        fieldnames=[
+            "product_id",
+            "sku",
+            "name",
+            "sold_90d",
+            "on_hand_start",
+            "on_hand_now",
+            "turnover_90d"
+        ]
+    )
+
+    writer.writeheader()
+    writer.writerows(products)
+
+    output.seek(0)
+
+    return StreamingResponse(
+        iter([output.getvalue()]),
+        media_type="text/csv",
+        headers={
+            "Content-Disposition": "attachment; filename=turnover.csv"
+        }
+    )
+@app.get("/reports/slow-movers/pdf", dependencies=[Depends(get_current_user)])
+def export_slow_movers_pdf():
+    products = get_slow_movers()
+
+    output = io.BytesIO()
+
+    document = SimpleDocTemplate(
+        output,
+        pagesize=landscape(letter)
+    )
+
+    data = [
+        ["Product ID", "SKU", "Name", "On Hand", "Sold (30 Days)", "Last Sale"]
+    ]
+
+    for product in products:
+        data.append([
+            str(product["product_id"]),
+            str(product["sku"]),
+            str(product["name"]),
+            str(product["on_hand"]),
+            str(product["sold_30d"]),
+            str(product["last_sale"] or "N/A")
+        ])
+
+    table = Table(data, repeatRows=1)
+
+    table.setStyle(TableStyle([
+        ("BACKGROUND", (0, 0), (-1, 0), colors.darkblue),
+        ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
+        ("ALIGN", (0, 0), (-1, -1), "CENTER"),
+        ("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"),
+        ("BOTTOMPADDING", (0, 0), (-1, 0), 12),
+        ("GRID", (0, 0), (-1, -1), 0.5, colors.grey)
+    ]))
+
+    document.build([table])
+
+    output.seek(0)
+
+    return StreamingResponse(
+        output,
+        media_type="application/pdf",
+        headers={
+            "Content-Disposition": "attachment; filename=slow_movers.pdf"
+        }
+    )
+
+@app.get("/reports/turnover/pdf", dependencies=[Depends(get_current_user)])
+def export_turnover_pdf():
+    products = get_inventory_turnover()
+
+    output = io.BytesIO()
+
+    document = SimpleDocTemplate(
+        output,
+        pagesize=landscape(letter)
+    )
+
+    data = [
+        ["Product ID", "SKU", "Name", "Sold (90 Days)",
+         "Starting Stock", "Current Stock", "Turnover"]
+    ]
+
+    for product in products:
+        data.append([
+            str(product["product_id"]),
+            str(product["sku"]),
+            str(product["name"]),
+            str(product["sold_90d"]),
+            str(product["on_hand_start"]),
+            str(product["on_hand_now"]),
+            str(product["turnover_90d"])
+            if product["turnover_90d"] is not None else "N/A"
+        ])
+
+    table = Table(data, repeatRows=1)
+
+    table.setStyle(TableStyle([
+        ("BACKGROUND", (0, 0), (-1, 0), colors.darkblue),
+        ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
+        ("ALIGN", (0, 0), (-1, -1), "CENTER"),
+        ("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"),
+        ("BOTTOMPADDING", (0, 0), (-1, 0), 12),
+        ("GRID", (0, 0), (-1, -1), 0.5, colors.grey)
+    ]))
+
+    document.build([table])
+
+    output.seek(0)
+
+    return StreamingResponse(
+        output,
+        media_type="application/pdf",
+        headers={
+            "Content-Disposition": "attachment; filename=turnover.pdf"
+        }
+    )
