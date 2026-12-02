@@ -551,3 +551,121 @@ def test_sufficient_stock():
         p["product_id"] != product_id
         for p in response.json()
     )
+
+def test_get_slow_movers():
+    response = client.post(
+        "/products",
+        json={
+            "name": "Slow Moving Test Product",
+            "quantity": 10
+        }
+    )
+
+    assert response.status_code == 200
+    product_id = response.json()["product"]["id"]
+
+    response = client.get("/reports/slow-movers")
+
+    assert response.status_code == 200
+    assert isinstance(response.json(), list)
+
+    product = next(
+        p for p in response.json()
+        if p["product_id"] == product_id
+    )
+
+    assert product["on_hand"] == 10
+    assert product["sold_30d"] == 0
+
+def test_get_inventory_turnover():
+    response = client.post(
+        "/products",
+        json={
+            "name": "Turnover Test Product",
+            "quantity": 20
+        }
+    )
+
+    assert response.status_code == 200
+    product_id = response.json()["product"]["id"]
+
+    response = client.get("/reports/turnover")
+
+    assert response.status_code == 200
+    assert isinstance(response.json(), list)
+
+    product = next(
+        p for p in response.json()
+        if p["product_id"] == product_id
+    )
+
+    assert product["on_hand_now"] == 20
+    assert product["sold_90d"] == 0
+    assert product["turnover_90d"] == 0
+
+def test_inventory_turnover_with_sales():
+    response = client.post(
+        "/products",
+        json={
+            "name": "Turnover Sales Test Product",
+            "quantity": 20
+        }
+    )
+
+    assert response.status_code == 200
+    product_id = response.json()["product"]["id"]
+
+    response = client.post(
+        "/stock-transactions",
+        json={
+            "product_id": product_id,
+            "quantity": 10,
+            "transaction_type": "OUT"
+        }
+    )
+
+    assert response.status_code == 200
+
+    response = client.get("/reports/turnover")
+    assert response.status_code == 200
+
+    product = next(
+        p for p in response.json()
+        if p["product_id"] == product_id
+    )
+
+    assert product["on_hand_now"] == 10
+    assert product["sold_90d"] == 10
+    assert product["turnover_90d"] == 2
+
+def test_export_slow_movers_csv():
+    response = client.get("/reports/slow-movers/csv")
+
+    assert response.status_code == 200
+    assert "text/csv" in response.headers["content-type"]
+    assert "slow_movers.csv" in response.headers["content-disposition"]
+    assert "product_id,sku,name,on_hand,sold_30d,last_sale" in response.text
+
+def test_export_turnover_csv():
+    response = client.get("/reports/turnover/csv")
+
+    assert response.status_code == 200
+    assert "text/csv" in response.headers["content-type"]
+    assert "turnover.csv" in response.headers["content-disposition"]
+    assert "product_id,sku,name,sold_90d,on_hand_start,on_hand_now,turnover_90d" in response.text
+
+def test_export_slow_movers_pdf():
+    response = client.get("/reports/slow-movers/pdf")
+
+    assert response.status_code == 200
+    assert "application/pdf" in response.headers["content-type"]
+    assert "slow_movers.pdf" in response.headers["content-disposition"]
+    assert response.content.startswith(b"%PDF")
+
+def test_export_turnover_pdf():
+    response = client.get("/reports/turnover/pdf")
+
+    assert response.status_code == 200
+    assert "application/pdf" in response.headers["content-type"]
+    assert "turnover.pdf" in response.headers["content-disposition"]
+    assert response.content.startswith(b"%PDF")
