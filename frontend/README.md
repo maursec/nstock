@@ -1,24 +1,34 @@
-# NStock — Angular frontend/UI/UX only
+# NStock — Angular frontend
 
-This standalone Angular 19 project is a **frontend demonstration**. It does not require Python, FastAPI, MySQL, or a running backend. Data changes are held in browser memory and reset on reload.
+Angular 19 app for NStock. The **Sign in** screen and the **Products** page use the live backend (FastAPI + MySQL). The other pages still show demo data held in browser memory.
 
-## Run in VS Code
+## Run it
 
-1. Open the `nstock_angular_uiux_seeded` folder (the folder containing `package.json`) in VS Code.
-2. Install Node.js LTS if needed.
-3. Open Terminal > New Terminal and run:
+1. Start MySQL and the backend first (see `backend/README.md`). The backend must be running at http://localhost:8000.
+2. Install Node.js LTS from nodejs.org if you don't have it.
+3. From the `frontend` folder:
 
 ```bash
 npm install
 npm start
 ```
 
-4. Wait for the Angular build to finish, then open http://localhost:4200/ in your browser.
+4. When the terminal shows `Local: http://localhost:4200/`, open that address. Stop the server with Ctrl+C.
 
-If the terminal shows a compiler error, fix that before opening localhost. Stop the server with Ctrl+C.
+## Sign in
+
+The seed creates three demo users. All use the password `nstock-demo`.
+
+| Email | Role | Can do |
+|---|---|---|
+| maria@nstock.test | Owner | Everything, including adding products |
+| devon@nstock.test | Staff | View data, record stock movements |
+| aisha@nstock.test | Staff | Same as Devon |
+
+Sessions last 60 minutes. When a session expires, the app returns to the sign-in screen.
 
 ## Pages
-Dashboard, Products, Stock Movements, Purchase Orders, Suppliers, and Team. Forms and edits are demo interactions only.
+Dashboard, Products, Stock Movements, Purchase Orders, Suppliers, and Team. Products is live (load, add with SKU, price and reorder point). The others are demo interactions only.
 
 ## Demo data alignment
 - Based on `nstock_schema(1).sql`, `nstock_seed(1).sql`, and `nstock_seed_refresh.sql` supplied for the group project.
@@ -32,4 +42,4 @@ Dashboard, Products, Stock Movements, Purchase Orders, Suppliers, and Team. Form
 Only Angular frontend UI/UX files are included. No backend, database, or tests have been modified.
 
 ## Live Products integration
-Start the existing MySQL database and FastAPI backend on localhost:8000. Verify GET /products at http://localhost:8000/docs. From this frontend folder run npm install and npm start, then open http://localhost:4200 and select Products. Add a name and whole nonnegative quantity, save, and refresh the browser and reopen Products to verify persistence. Only Products GET and POST are live; all other pages remain independent demo data. SKU, price, category, edit and delete are not exposed in this live UI. No backend changes are included. The backend must allow the Angular origin http://localhost:4200 and have its seed user (ID 1) for positive initial quantities.
+Products are loaded from `GET /products` and saved with `POST /products`, using the login token from `POST /login`. Code: `src/app/inventory.service.ts`. Adding products needs an owner account; staff accounts get a clear message instead.
