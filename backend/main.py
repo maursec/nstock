@@ -1,8 +1,20 @@
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Depends 
 from pydantic import BaseModel
 from fastapi.middleware.cors import CORSMiddleware
 from backend.database import get_db_connection
 from uuid import uuid4
+import csv
+import io
+from fastapi.responses import StreamingResponse
+from reportlab.lib import colors
+from reportlab.lib.pagesizes import landscape, letter
+from reportlab.platypus import SimpleDocTemplate, Table, TableStyle, Paragraph, Spacer
+from backend.auth import (
+    verify_password,
+    create_access_token,
+    get_current_user,
+    require_owner
+)
 
 app = FastAPI(title="NStock API")
 
@@ -16,6 +28,54 @@ app.add_middleware(
 class Product(BaseModel):
     name: str
     quantity: int
+    reorder_point: int = 0
+
+class LoginRequest(BaseModel):
+    email: str
+    password: str
+
+
+@app.post("/login")
+def login(data: LoginRequest):
+    connection = get_db_connection()
+    cursor = connection.cursor(dictionary=True)
+
+    try:
+        cursor.execute(
+            """
+            SELECT user_id, full_name, email,
+                   password_hash, role
+            FROM users
+            WHERE email = %s
+            """,
+            (data.email,)
+        )
+
+        user = cursor.fetchone()
+
+        if not user or not verify_password(
+            data.password, user["password_hash"]
+        ):
+            raise HTTPException(
+                status_code=401,
+                detail="Invalid email or password"
+            )
+
+        token = create_access_token(
+            user["user_id"], user["role"]
+        )
+
+        return {
+            "access_token": token,
+            "token_type": "bearer",
+            "user_id": user["user_id"],
+            "full_name": user["full_name"],
+            "role": user["role"]
+        }
+
+    finally:
+        cursor.close()
+        connection.close()
 
 @app.get("/")
 def home():
@@ -25,7 +85,7 @@ def home():
 def health():
     return {"status": "ok"}
 
-@app.get("/products")
+@app.get("/products", dependencies=[Depends(get_current_user)])
 def get_products():
     connection = get_db_connection()
     cursor = connection.cursor(dictionary=True)
@@ -49,7 +109,7 @@ def get_products():
     finally:
         cursor.close()
         connection.close()
-@app.get("/products/{product_id}")
+@app.get("/products/{product_id}", dependencies=[Depends(get_current_user)])
 def get_product(product_id: int):
     products = get_products()
 
@@ -59,14 +119,19 @@ def get_product(product_id: int):
 
     raise HTTPException(status_code=404, detail="Product not found")
 
-@app.post("/products")
+@app.post("/products", dependencies=[Depends(require_owner)])
 def add_product(product: Product):
-    if product.quantity < 0:
+    if product.quantity < 0:    
         raise HTTPException(
             status_code=400,
             detail="Quantity cannot be negative"
         )
 
+    if product.reorder_point < 0:
+        raise HTTPException(
+            status_code=400,
+            detail="Reorder point cannot be negative"
+        )
     connection = get_db_connection()
     cursor = connection.cursor()
 
@@ -74,9 +139,9 @@ def add_product(product: Product):
         sku = str(uuid4())
 
         cursor.execute("""
-            INSERT INTO products (sku, name)
-            VALUES (%s, %s)
-        """, (sku, product.name))
+            INSERT INTO products (sku, name, reorder_point)
+            VALUES (%s, %s, %s)
+        """, (sku, product.name, product.reorder_point))
 
         product_id = cursor.lastrowid
 
@@ -107,7 +172,7 @@ def add_product(product: Product):
         connection.close()
 
 
-@app.put("/products/{product_id}")
+@app.put("/products/{product_id}", dependencies=[Depends(require_owner)])
 def update_product(product_id: int, updated_product: Product):
     if updated_product.quantity < 0:
         raise HTTPException(
@@ -175,7 +240,7 @@ def update_product(product_id: int, updated_product: Product):
         connection.close()
 
 
-@app.delete("/products/{product_id}")
+@app.delete("/products/{product_id}", dependencies=[Depends(require_owner)])
 def delete_product(product_id: int):
     connection = get_db_connection()
     cursor = connection.cursor()
@@ -213,7 +278,7 @@ class Supplier(BaseModel):
     phone: str
 
 
-@app.get("/suppliers")
+@app.get("/suppliers", dependencies=[Depends(get_current_user)])
 def get_suppliers():
     connection = get_db_connection()
     cursor = connection.cursor(dictionary=True)
@@ -236,7 +301,7 @@ def get_suppliers():
         connection.close()
 
 
-@app.get("/suppliers/{supplier_id}")
+@app.get("/suppliers/{supplier_id}", dependencies=[Depends(get_current_user)])
 def get_supplier(supplier_id: int):
     suppliers = get_suppliers()
 
@@ -251,7 +316,7 @@ def get_supplier(supplier_id: int):
 
 
 
-@app.post("/suppliers")
+@app.post("/suppliers", dependencies=[Depends(require_owner)])
 def add_supplier(supplier: Supplier):
     connection = get_db_connection()
     cursor = connection.cursor()
@@ -291,7 +356,7 @@ def add_supplier(supplier: Supplier):
         "supplier": new_supplier
     }
 
-@app.put("/suppliers/{supplier_id}")
+@app.put("/suppliers/{supplier_id}", dependencies=[Depends(require_owner)])
 def update_supplier(supplier_id: int, updated_supplier: Supplier):
     connection = get_db_connection()
     cursor = connection.cursor()
@@ -342,7 +407,7 @@ def update_supplier(supplier_id: int, updated_supplier: Supplier):
 
 
 
-@app.delete("/suppliers/{supplier_id}")
+@app.delete("/suppliers/{supplier_id}", dependencies=[Depends(require_owner)])
 def delete_supplier(supplier_id: int):
     connection = get_db_connection()
     cursor = connection.cursor()
@@ -381,7 +446,7 @@ class PurchaseOrder(BaseModel):
     quantity: int
 
 
-@app.get("/purchase-orders")
+@app.get("/purchase-orders", dependencies=[Depends(get_current_user)])
 def get_purchase_orders():
     connection = get_db_connection()
     cursor = connection.cursor(dictionary=True)
@@ -407,7 +472,7 @@ def get_purchase_orders():
         connection.close()
 
 
-@app.get("/purchase-orders/{order_id}")
+@app.get("/purchase-orders/{order_id}", dependencies=[Depends(get_current_user)])
 def get_purchase_order(order_id: int):
     connection = get_db_connection()
     cursor = connection.cursor(dictionary=True)
@@ -442,7 +507,7 @@ def get_purchase_order(order_id: int):
         connection.close()
 
 
-@app.post("/purchase-orders")
+@app.post("/purchase-orders", dependencies=[Depends(require_owner)])
 def add_purchase_order(order: PurchaseOrder):
     if order.quantity <= 0:
         raise HTTPException(
@@ -520,7 +585,7 @@ def add_purchase_order(order: PurchaseOrder):
         connection.close()
 
 
-@app.put("/purchase-orders/{order_id}")
+@app.put("/purchase-orders/{order_id}", dependencies=[Depends(require_owner)])
 def update_purchase_order(order_id: int, updated_order: PurchaseOrder):
     if updated_order.quantity <= 0:
         raise HTTPException(
@@ -635,7 +700,7 @@ def update_purchase_order(order_id: int, updated_order: PurchaseOrder):
         connection.close()
 
 
-@app.delete("/purchase-orders/{order_id}")
+@app.delete("/purchase-orders/{order_id}", dependencies=[Depends(require_owner)])
 def delete_purchase_order(order_id: int):
     connection = get_db_connection()
     cursor = connection.cursor(dictionary=True)
@@ -693,9 +758,11 @@ class StockTransaction(BaseModel):
     quantity: int
     transaction_type: str
 
-
 @app.post("/stock-transactions")
-def add_stock_transaction(transaction: StockTransaction):
+def add_stock_transaction(
+    transaction: StockTransaction,
+    user: dict = Depends(get_current_user)
+):
     if transaction.quantity <= 0:
         raise HTTPException(
             status_code=400,
@@ -754,7 +821,7 @@ def add_stock_transaction(transaction: StockTransaction):
             VALUES (%s, %s, %s, %s)
         """, (
             transaction.product_id,
-            1,
+            int(user["sub"]),
             movement_type,
             quantity
         ))
@@ -782,7 +849,7 @@ def add_stock_transaction(transaction: StockTransaction):
         cursor.close()
         connection.close()
 
-@app.get("/stock-transactions")
+@app.get("/stock-transactions", dependencies=[Depends(get_current_user)])
 def get_stock_transactions():
     connection = get_db_connection()
     cursor = connection.cursor(dictionary=True)
@@ -806,3 +873,298 @@ def get_stock_transactions():
     finally:
         cursor.close()
         connection.close()
+
+@app.get("/low-stock")
+def get_low_stock():
+    connection = get_db_connection()
+    cursor = connection.cursor(dictionary=True)
+
+    try:
+        cursor.execute("""
+            SELECT
+                p.product_id,
+                p.sku,
+                p.name,
+                p.reorder_point,
+                s.on_hand
+            FROM products p
+            JOIN product_stock s
+                ON s.product_id = p.product_id
+            WHERE p.is_active = TRUE
+                AND s.on_hand <= p.reorder_point
+            ORDER BY s.on_hand - p.reorder_point
+        """)
+
+        return cursor.fetchall()
+
+    finally:
+        cursor.close()
+        connection.close()
+
+@app.get("/reorder-recommendations")
+def get_reorder_recommendations():
+    products = get_low_stock()
+
+    for product in products:
+        product["recommended_quantity"] = max(
+            0,
+            product["reorder_point"] - product["on_hand"]
+        )
+
+    return products
+
+@app.get("/reports/slow-movers", dependencies=[Depends(get_current_user)])
+def get_slow_movers():
+    connection = get_db_connection()
+    cursor = connection.cursor(dictionary=True)
+
+    try:
+        cursor.execute("""
+            SELECT
+                p.product_id,
+                p.sku,
+                p.name,
+                s.on_hand,
+                COALESCE(SUM(
+                    CASE
+                        WHEN m.created_at >= CURDATE() - INTERVAL 30 DAY
+                        THEN -m.quantity
+                    END
+                ), 0) AS sold_30d,
+                MAX(m.created_at) AS last_sale
+            FROM products p
+            JOIN product_stock s
+                ON s.product_id = p.product_id
+            LEFT JOIN stock_movements m
+                ON m.product_id = p.product_id
+                AND m.movement_type = 'sale'
+            WHERE p.is_active = TRUE
+                AND s.on_hand > 0
+            GROUP BY p.product_id, p.sku, p.name, s.on_hand
+            HAVING sold_30d <= 2
+            ORDER BY sold_30d, last_sale
+        """)
+
+        return cursor.fetchall()
+
+    finally:
+        cursor.close()
+        connection.close()
+
+@app.get("/reports/turnover", dependencies=[Depends(get_current_user)])
+def get_inventory_turnover():
+    connection = get_db_connection()
+    cursor = connection.cursor(dictionary=True)
+
+    try:
+        cursor.execute("""
+            SELECT
+                p.product_id,
+                p.sku,
+                p.name,
+                COALESCE(SUM(
+                    CASE
+                        WHEN m.movement_type = 'sale'
+                        AND m.created_at >= CURDATE() - INTERVAL 90 DAY
+                        THEN -m.quantity
+                    END
+                ), 0) AS sold_90d,
+                COALESCE(SUM(
+                    CASE
+                        WHEN m.created_at < CURDATE() - INTERVAL 90 DAY
+                        THEN m.quantity
+                    END
+                ), 0) AS on_hand_start,
+                COALESCE(SUM(m.quantity), 0) AS on_hand_now,
+                ROUND(
+                    COALESCE(SUM(
+                        CASE
+                            WHEN m.movement_type = 'sale'
+                            AND m.created_at >= CURDATE() - INTERVAL 90 DAY
+                            THEN -m.quantity
+                        END
+                    ), 0)
+                    / NULLIF((
+                        COALESCE(SUM(
+                            CASE
+                                WHEN m.created_at < CURDATE() - INTERVAL 90 DAY
+                                THEN m.quantity
+                            END
+                        ), 0)
+                        + COALESCE(SUM(m.quantity), 0)
+                    ) / 2, 0), 2
+                ) AS turnover_90d
+            FROM products p
+            LEFT JOIN stock_movements m
+                ON m.product_id = p.product_id
+            WHERE p.is_active = TRUE
+            GROUP BY p.product_id, p.sku, p.name
+            ORDER BY turnover_90d DESC
+        """)
+
+        return cursor.fetchall()
+
+    finally:
+        cursor.close()
+        connection.close()    
+
+@app.get("/reports/slow-movers/csv", dependencies=[Depends(get_current_user)])
+def export_slow_movers_csv():
+    products = get_slow_movers()
+
+    output = io.StringIO()
+
+    writer = csv.DictWriter(
+        output,
+        fieldnames=[
+            "product_id",
+            "sku",
+            "name",
+            "on_hand",
+            "sold_30d",
+            "last_sale"
+        ]
+    )
+
+    writer.writeheader()
+    writer.writerows(products)
+
+    output.seek(0)
+
+    return StreamingResponse(
+        iter([output.getvalue()]),
+        media_type="text/csv",
+        headers={
+            "Content-Disposition": "attachment; filename=slow_movers.csv"
+        }
+    )
+
+@app.get("/reports/turnover/csv", dependencies=[Depends(get_current_user)])
+def export_turnover_csv():
+    products = get_inventory_turnover()
+
+    output = io.StringIO()
+
+    writer = csv.DictWriter(
+        output,
+        fieldnames=[
+            "product_id",
+            "sku",
+            "name",
+            "sold_90d",
+            "on_hand_start",
+            "on_hand_now",
+            "turnover_90d"
+        ]
+    )
+
+    writer.writeheader()
+    writer.writerows(products)
+
+    output.seek(0)
+
+    return StreamingResponse(
+        iter([output.getvalue()]),
+        media_type="text/csv",
+        headers={
+            "Content-Disposition": "attachment; filename=turnover.csv"
+        }
+    )
+@app.get("/reports/slow-movers/pdf", dependencies=[Depends(get_current_user)])
+def export_slow_movers_pdf():
+    products = get_slow_movers()
+
+    output = io.BytesIO()
+
+    document = SimpleDocTemplate(
+        output,
+        pagesize=landscape(letter)
+    )
+
+    data = [
+        ["Product ID", "SKU", "Name", "On Hand", "Sold (30 Days)", "Last Sale"]
+    ]
+
+    for product in products:
+        data.append([
+            str(product["product_id"]),
+            str(product["sku"]),
+            str(product["name"]),
+            str(product["on_hand"]),
+            str(product["sold_30d"]),
+            str(product["last_sale"] or "N/A")
+        ])
+
+    table = Table(data, repeatRows=1)
+
+    table.setStyle(TableStyle([
+        ("BACKGROUND", (0, 0), (-1, 0), colors.darkblue),
+        ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
+        ("ALIGN", (0, 0), (-1, -1), "CENTER"),
+        ("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"),
+        ("BOTTOMPADDING", (0, 0), (-1, 0), 12),
+        ("GRID", (0, 0), (-1, -1), 0.5, colors.grey)
+    ]))
+
+    document.build([table])
+
+    output.seek(0)
+
+    return StreamingResponse(
+        output,
+        media_type="application/pdf",
+        headers={
+            "Content-Disposition": "attachment; filename=slow_movers.pdf"
+        }
+    )
+
+@app.get("/reports/turnover/pdf", dependencies=[Depends(get_current_user)])
+def export_turnover_pdf():
+    products = get_inventory_turnover()
+
+    output = io.BytesIO()
+
+    document = SimpleDocTemplate(
+        output,
+        pagesize=landscape(letter)
+    )
+
+    data = [
+        ["Product ID", "SKU", "Name", "Sold (90 Days)",
+         "Starting Stock", "Current Stock", "Turnover"]
+    ]
+
+    for product in products:
+        data.append([
+            str(product["product_id"]),
+            str(product["sku"]),
+            str(product["name"]),
+            str(product["sold_90d"]),
+            str(product["on_hand_start"]),
+            str(product["on_hand_now"]),
+            str(product["turnover_90d"])
+            if product["turnover_90d"] is not None else "N/A"
+        ])
+
+    table = Table(data, repeatRows=1)
+
+    table.setStyle(TableStyle([
+        ("BACKGROUND", (0, 0), (-1, 0), colors.darkblue),
+        ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
+        ("ALIGN", (0, 0), (-1, -1), "CENTER"),
+        ("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"),
+        ("BOTTOMPADDING", (0, 0), (-1, 0), 12),
+        ("GRID", (0, 0), (-1, -1), 0.5, colors.grey)
+    ]))
+
+    document.build([table])
+
+    output.seek(0)
+
+    return StreamingResponse(
+        output,
+        media_type="application/pdf",
+        headers={
+            "Content-Disposition": "attachment; filename=turnover.pdf"
+        }
+    )

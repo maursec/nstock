@@ -9,6 +9,7 @@
         <span *ngSwitchCase="'Suppliers'">♧</span><span *ngSwitchDefault>♙</span>
       </span>{{p}}
       <span *ngIf="p==='Products' && lowStock.length" class="nav-badge">{{lowStock.length}}</span>
+      <span *ngIf="false" class="nav-badge">{{lowStock.length}}</span>
     </button>
     <div class="sidebar-note"><div class="store-icon">⌂</div><div><b>Neighborhood Market</b><small>Demo workspace</small></div><span class="more">•••</span></div>
     <div class="user-profile"><div class="avatar avatar-blue">ML</div><div><b>Maria Lopez</b><small>Owner account</small></div><span class="more">⌄</span></div>
@@ -21,6 +22,7 @@
     </header>
 
     <div class="content">
+      <p class="subtitle" *ngIf="activePage !== 'Products'">Demo data only — this page is not connected to MySQL.</p>
       <ng-container [ngSwitch]="activePage">
         <section *ngSwitchCase="'Dashboard'">
           <div class="page-title-row"><div><div class="overline">{{demoToday | date:'EEEE, MMMM d, y' | uppercase}}</div><h1>Good afternoon, Maria <span class="wave">✦</span></h1><p class="subtitle">Here’s your store’s inventory overview.</p></div><button class="btn-primary" (click)="showMovementForm=true">＋ Record movement</button></div>
@@ -69,6 +71,21 @@
             <div class="table-scroll"><table><thead><tr><th>PRODUCT</th><th>SKU</th><th>CATEGORY</th><th>ON HAND</th><th>REORDER POINT</th><th>UNIT PRICE</th><th>STATUS</th><th></th></tr></thead><tbody>
               <tr *ngFor="let p of filteredProducts"><td><div class="product-cell"><div class="product-thumb">{{p.name.charAt(0)}}</div><div><b>{{p.name}}</b><small>{{p.supplier}}</small></div></div></td><td class="mono">{{p.sku}}</td><td>{{p.category}}</td><td><b>{{p.stock}}</b><span class="unit-label"> units</span></td><td>{{p.reorderPoint}}</td><td>{{p.unitPrice | currency}}</td><td><span class="status-pill" [ngClass]="!p.active?'inactive':isLow(p)?'low':'healthy'">{{!p.active?'Discontinued':isLow(p)?'Low stock':'In stock'}}</span></td><td><button class="row-action" (click)="openProduct(p)">•••</button></td></tr>
               <tr *ngIf="!filteredProducts.length"><td colspan="8" class="empty">No products match these filters.</td></tr>
+          <div class="page-title-row"><div><div class="overline">LIVE INVENTORY · MYSQL VIA FASTAPI</div><h1>Products</h1><p class="subtitle">Load and save products using the live database.</p></div><button class="btn-primary" (click)="showAddProduct=!showAddProduct" [disabled]="savingProduct">＋ Add product</button></div>
+          <p role="alert" *ngIf="productError">{{productError}}</p>
+          <p role="status" *ngIf="productMessage">{{productMessage}}</p>
+          <div class="card" *ngIf="showAddProduct">
+            <div class="card-head"><h2>Add new product</h2></div>
+            <form (ngSubmit)="saveLiveProduct()">
+              <div class="form-grid"><label>Product name<input name="name" [(ngModel)]="liveName" maxlength="150" required [disabled]="savingProduct"></label><label>Starting quantity<input name="quantity" type="number" min="0" step="1" [(ngModel)]="liveQuantity" required [disabled]="savingProduct"></label></div>
+              <div class="form-actions"><button type="button" class="btn-light" (click)="showAddProduct=false" [disabled]="savingProduct">Cancel</button><button type="submit" class="btn-primary" [disabled]="savingProduct || loadingProducts">{{savingProduct ? 'Saving…' : 'Save product'}}</button></div>
+            </form>
+          </div>
+          <div class="card"><div class="filter-bar"><div class="search-field">⌕ <input [(ngModel)]="search" placeholder="Search products"></div><button class="btn-light" (click)="loadProducts()" [disabled]="loadingProducts || savingProduct">Refresh</button><span class="results">{{visibleLiveProducts.length}} results</span></div>
+            <p role="status" *ngIf="loadingProducts">Loading products…</p>
+            <div class="table-scroll"><table><thead><tr><th>ID</th><th>PRODUCT</th><th>ON HAND</th></tr></thead><tbody>
+              <tr *ngFor="let p of visibleLiveProducts"><td>{{p.id}}</td><td><b>{{p.name}}</b></td><td>{{p.quantity}} units</td></tr>
+              <tr *ngIf="!loadingProducts && !productError && !visibleLiveProducts.length"><td colspan="3" class="empty">No products found.</td></tr>
             </tbody></table></div>
           </div>
         </section>

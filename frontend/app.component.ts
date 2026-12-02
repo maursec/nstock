@@ -1,5 +1,8 @@
 import { CommonModule } from '@angular/common';
 import { Component } from '@angular/core';
+import { InventoryService, ApiProduct } from './inventory.service';
+import { CommonModule } from '@angular/common';
+import { Component, inject } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 
 type Page = 'Dashboard' | 'Products' | 'Stock Movements' | 'Purchase Orders' | 'Suppliers' | 'Team';
@@ -19,6 +22,50 @@ type TeamMember = { name: string; email: string; role: string; initials: string 
   templateUrl: './app.component.html'
 })
 export class AppComponent {
+  private readonly inventory = inject(InventoryService);
+  liveProducts: ApiProduct[] = [];
+  liveName = '';
+  liveQuantity: number | null = 0;
+  loadingProducts = false;
+  savingProduct = false;
+  productError = '';
+  productMessage = '';
+  get visibleLiveProducts(): ApiProduct[] {
+    return this.liveProducts.filter(p => p.name.toLowerCase().includes(this.search.toLowerCase()));
+  }
+  loadProducts(): void {
+    if (this.loadingProducts || this.savingProduct) return;
+    this.loadingProducts = true;
+    this.productError = '';
+    this.inventory.getProducts().subscribe({
+      next: products => { this.liveProducts = products; this.loadingProducts = false; },
+      error: () => { this.loadingProducts = false; this.productError = 'Could not load products. Check FastAPI and MySQL, then retry.'; }
+    });
+  }
+  saveLiveProduct(): void {
+    const name = this.liveName.trim();
+    const quantity = this.liveQuantity;
+    if (this.savingProduct || this.loadingProducts) return;
+    this.productMessage = '';
+    this.productError = '';
+    if (!name || name.length > 150 || quantity === null || !Number.isInteger(quantity) || quantity < 0 || quantity > 2147483647) {
+      this.productError = 'Enter a product name (1–150 characters) and a valid nonnegative whole quantity.';
+      return;
+    }
+    this.savingProduct = true;
+    this.inventory.addProduct({ name, quantity }).subscribe({
+      next: response => {
+        this.savingProduct = false;
+        this.productMessage = response.message;
+        this.liveName = ''; this.liveQuantity = 0; this.showAddProduct = false;
+        this.loadProducts();
+      },
+      error: err => {
+        this.savingProduct = false;
+        this.productError = typeof err.error?.detail === 'string' ? err.error.detail : 'Save could not be confirmed. Refresh the list before retrying.';
+      }
+    });
+  }
   pages: Page[] = ['Dashboard', 'Products', 'Stock Movements', 'Purchase Orders', 'Suppliers', 'Team'];
   activePage: Page = 'Dashboard';
   search = '';
@@ -128,6 +175,7 @@ export class AppComponent {
     return this.products.find(p=>p.id===Number(this.newOrder.productId)) ?? this.products[0];
   }
   setPage(page: Page): void { this.activePage = page; this.search = ''; }
+  setPage(page: Page): void { this.activePage = page; this.search = ''; if (page === 'Products') this.loadProducts(); }
   isLow(p: Product): boolean { return p.active && p.stock <= p.reorderPoint; }
   notify(message: string): void {
     this.toast = message;
