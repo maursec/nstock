@@ -493,8 +493,10 @@ def test_get_reorder_recommendations():
     for product in response.json():
         assert product["recommended_quantity"] == max(
             0,
-            product["reorder_point"] - product["on_hand"]
+            2 * product["reorder_point"] - product["on_hand"]
         )
+
+
 def test_negative_reorder_point():
     response = client.post(
         "/products",
@@ -529,7 +531,9 @@ def test_reorder_quantity_calculation():
         if p["product_id"] == product_id
     )
 
-    assert product["recommended_quantity"] == 15
+    # Order up to 2 x reorder point: 2 * 20 - 5 = 35
+    assert product["target_level"] == 40
+    assert product["recommended_quantity"] == 35
 
 def test_sufficient_stock():
     response = client.post(
@@ -669,3 +673,80 @@ def test_export_turnover_pdf():
     assert "application/pdf" in response.headers["content-type"]
     assert "turnover.pdf" in response.headers["content-disposition"]
     assert response.content.startswith(b"%PDF")
+
+
+def test_product_has_catalog_fields():
+    response = client.post(
+        "/products",
+        json={
+            "name": "Catalog Fields Test Product",
+            "quantity": 7,
+            "reorder_point": 3,
+            "unit_price": 4.25,
+            "unit_cost": 1.5
+        }
+    )
+    assert response.status_code == 200
+    product_id = response.json()["product"]["id"]
+
+    product = client.get(f"/products/{product_id}").json()
+    for field in ("id", "sku", "name", "category", "supplier", "unit_cost",
+                  "unit_price", "reorder_point", "quantity", "is_active"):
+        assert field in product
+    assert product["unit_price"] == 4.25
+    assert product["quantity"] == 7
+
+
+def test_put_without_price_keeps_price():
+    # The IoT listener only sends name + quantity; that must not wipe the price
+    response = client.post(
+        "/products",
+        json={"name": "Keep Price Test", "quantity": 5,
+              "reorder_point": 2, "unit_price": 9.99}
+    )
+    product_id = response.json()["product"]["id"]
+
+    response = client.put(
+        f"/products/{product_id}",
+        json={"name": "Keep Price Test", "quantity": 3}
+    )
+    assert response.status_code == 200
+
+    product = client.get(f"/products/{product_id}").json()
+    assert product["unit_price"] == 9.99
+    assert product["reorder_point"] == 2
+    assert product["quantity"] == 3
+
+
+def test_duplicate_sku_rejected():
+    first = client.post(
+        "/products",
+        json={"name": "SKU Test A", "quantity": 1, "sku": "TEST-DUP-SKU"}
+    )
+    second = client.post(
+        "/products",
+        json={"name": "SKU Test B", "quantity": 1, "sku": "TEST-DUP-SKU"}
+    )
+    assert first.status_code in (200, 400)  # 400 if left over from an earlier run
+    assert second.status_code == 400
+    assert second.json()["detail"] == "SKU already exists"
+
+
+def test_delete_supplier_in_use_deactivates():
+    supplier = client.post(
+        "/suppliers",
+        json={"name": "In Use Supplier", "email": "inuse@example.com",
+              "phone": "5625550199"}
+    ).json()["supplier"]
+
+    client.post(
+        "/products",
+        json={"name": "Product With Supplier", "quantity": 1,
+              "supplier_id": supplier["id"]}
+    )
+
+    response = client.delete(f"/suppliers/{supplier['id']}")
+    assert response.status_code == 200
+
+    ids = [s["id"] for s in client.get("/suppliers").json()]
+    assert supplier["id"] not in ids

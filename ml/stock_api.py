@@ -11,6 +11,8 @@ Both classes have the same methods, so the listener works with either.
 """
 import requests
 
+import config
+
 
 class StockAPIError(Exception):
     """The backend refused a request or couldn't be reached."""
@@ -22,10 +24,13 @@ class StockAPIError(Exception):
 
 
 class StockAPI:
-    def __init__(self, base_url, timeout=5):
+    def __init__(self, base_url, timeout=5, email=None, password=None):
         self.base_url = base_url.rstrip("/")
         self.timeout = timeout
         self.session = requests.Session()
+        self.email = email or config.API_EMAIL
+        self.password = password or config.API_PASSWORD
+        self.token = None
 
     def list_products(self):
         """GET /products -> [{"id", "name", "quantity"}, ...]"""
@@ -53,10 +58,32 @@ class StockAPI:
             "PUT", f"/products/{product_id}", json={"name": name, "quantity": quantity}
         )
 
+    def login(self):
+        """POST /login and keep the token for the following requests."""
+        result = self._send("POST", "/login",
+                            json={"email": self.email, "password": self.password})
+        self.token = result["access_token"]
+
     def _request(self, method, path, **kwargs):
+        if self.token is None:
+            self.login()
+        try:
+            return self._send(method, path, **kwargs)
+        except StockAPIError as error:
+            if error.status != 401:
+                raise
+            # Token expired (they last 60 minutes): log in again and retry once
+            self.login()
+            return self._send(method, path, **kwargs)
+
+    def _send(self, method, path, **kwargs):
+        headers = kwargs.pop("headers", {})
+        if self.token:
+            headers["Authorization"] = f"Bearer {self.token}"
         try:
             response = self.session.request(
-                method, self.base_url + path, timeout=self.timeout, **kwargs
+                method, self.base_url + path, timeout=self.timeout,
+                headers=headers, **kwargs
             )
         except requests.RequestException as error:
             raise StockAPIError(None, f"backend unreachable at {self.base_url} ({error})") from None

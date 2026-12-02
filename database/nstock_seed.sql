@@ -32,10 +32,12 @@ SET FOREIGN_KEY_CHECKS = 1;
 -- -----------------------------------------------------
 
 -- user_id: 1 = owner, 2-3 = staff
+-- Demo logins. All three use the password:  nstock-demo
+-- (bcrypt hash below; the app never stores plain passwords)
 INSERT INTO users (full_name, email, password_hash, role) VALUES
-  ('Maria Lopez', 'maria@nstock.test', 'not-a-real-hash', 'owner'),
-  ('Devon Price', 'devon@nstock.test', 'not-a-real-hash', 'staff'),
-  ('Aisha Khan',  'aisha@nstock.test', 'not-a-real-hash', 'staff');
+  ('Maria Lopez', 'maria@nstock.test', '$2b$12$8hgoRsrmUx93XJC2wFhbtOoCdPGxUtRoYcsrwdo7BhL3iE2PQEN.q', 'owner'),
+  ('Devon Price', 'devon@nstock.test', '$2b$12$8hgoRsrmUx93XJC2wFhbtOoCdPGxUtRoYcsrwdo7BhL3iE2PQEN.q', 'staff'),
+  ('Aisha Khan',  'aisha@nstock.test', '$2b$12$8hgoRsrmUx93XJC2wFhbtOoCdPGxUtRoYcsrwdo7BhL3iE2PQEN.q', 'staff');
 
 -- category_id: 1 Beverages, 2 Snacks, 3 Household, 4 Personal Care
 INSERT INTO categories (name) VALUES

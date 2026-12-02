@@ -21,9 +21,43 @@ type TeamMember = { name: string; email: string; role: string; initials: string 
 })
 export class AppComponent {
   private readonly inventory = inject(InventoryService);
+
+  // ---- Sign in (the backend requires a login token) ----
+  loginEmail = 'maria@nstock.test';
+  loginPassword = '';
+  loggingIn = false;
+  loginError = '';
+  get loggedIn(): boolean { return this.inventory.isLoggedIn; }
+  get userName(): string { return this.inventory.session?.full_name ?? ''; }
+  get userFirstName(): string { return this.userName.split(' ')[0]; }
+  get userInitials(): string { return this.userName.split(' ').map(part => part.charAt(0)).join('').slice(0, 2).toUpperCase(); }
+  get userRoleLabel(): string { return this.inventory.session?.role === 'owner' ? 'Owner account' : 'Staff account'; }
+  get isOwner(): boolean { return this.inventory.session?.role === 'owner'; }
+  signIn(): void {
+    if (this.loggingIn) return;
+    this.loginError = '';
+    this.loggingIn = true;
+    this.inventory.login(this.loginEmail.trim(), this.loginPassword).subscribe({
+      next: () => { this.loggingIn = false; this.loginPassword = ''; if (this.activePage === 'Products') this.loadProducts(); },
+      error: err => {
+        this.loggingIn = false;
+        this.loginError = err.status === 401 ? 'Wrong email or password.'
+          : err.status === 0 ? 'Can’t reach the backend at localhost:8000. Is it running?'
+          : 'Sign-in failed. Check that the backend is running and JWT_SECRET_KEY is set.';
+      }
+    });
+  }
+  signOut(): void {
+    this.inventory.logout();
+    this.liveProducts = [];
+    this.activePage = 'Dashboard';
+  }
   liveProducts: ApiProduct[] = [];
   liveName = '';
   liveQuantity: number | null = 0;
+  liveSku = '';
+  livePrice: number | null = 0;
+  liveReorderPoint: number | null = 0;
   loadingProducts = false;
   savingProduct = false;
   productError = '';
@@ -37,7 +71,11 @@ export class AppComponent {
     this.productError = '';
     this.inventory.getProducts().subscribe({
       next: products => { this.liveProducts = products; this.loadingProducts = false; },
-      error: () => { this.loadingProducts = false; this.productError = 'Could not load products. Check FastAPI and MySQL, then retry.'; }
+      error: err => {
+        this.loadingProducts = false;
+        this.productError = err.status === 401 ? 'Your session expired. Please sign in again.'
+          : 'Could not load products. Check FastAPI and MySQL, then retry.';
+      }
     });
   }
   saveLiveProduct(): void {
@@ -51,16 +89,23 @@ export class AppComponent {
       return;
     }
     this.savingProduct = true;
-    this.inventory.addProduct({ name, quantity }).subscribe({
+    this.inventory.addProduct({
+      name, quantity,
+      sku: this.liveSku.trim() || undefined,
+      unit_price: Math.max(0, Number(this.livePrice) || 0),
+      reorder_point: Math.max(0, Math.floor(Number(this.liveReorderPoint) || 0))
+    }).subscribe({
       next: response => {
         this.savingProduct = false;
         this.productMessage = response.message;
-        this.liveName = ''; this.liveQuantity = 0; this.showAddProduct = false;
+        this.liveName = ''; this.liveQuantity = 0; this.liveSku = ''; this.livePrice = 0; this.liveReorderPoint = 0; this.showAddProduct = false;
         this.loadProducts();
       },
       error: err => {
         this.savingProduct = false;
-        this.productError = typeof err.error?.detail === 'string' ? err.error.detail : 'Save could not be confirmed. Refresh the list before retrying.';
+        this.productError = err.status === 403 ? 'Only owner accounts can add products.'
+          : typeof err.error?.detail === 'string' ? err.error.detail
+          : 'Save could not be confirmed. Refresh the list before retrying.';
       }
     });
   }

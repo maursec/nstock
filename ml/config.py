@@ -13,6 +13,12 @@ MQTT_PORT = int(os.getenv("MQTT_PORT", "1883"))
 # Where the FastAPI backend is running
 API_URL = os.getenv("NSTOCK_API_URL", "http://127.0.0.1:8000")
 
+# The backend requires a login. The listener signs in as this user.
+# It needs the owner role, because shelf corrections use PUT /products.
+# Defaults are the demo owner from database/nstock_seed.sql.
+API_EMAIL = os.getenv("NSTOCK_EMAIL", "maria@nstock.test")
+API_PASSWORD = os.getenv("NSTOCK_PASSWORD", "nstock-demo")
+
 # Every NStock topic starts with this, e.g. "nstock/scanner/checkout-1"
 TOPIC_ROOT = "nstock"
 

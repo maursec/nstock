@@ -1,5 +1,12 @@
-from fastapi import FastAPI, HTTPException, Depends 
-from pydantic import BaseModel
+import os
+from dotenv import load_dotenv
+
+# Read DB_PASSWORD, JWT_SECRET_KEY, etc. from backend/.env if it exists
+load_dotenv(os.path.join(os.path.dirname(__file__), ".env"))
+
+from fastapi import FastAPI, HTTPException, Depends
+from pydantic import BaseModel, Field
+from typing import Optional
 from fastapi.middleware.cors import CORSMiddleware
 from backend.database import get_db_connection
 from uuid import uuid4
@@ -29,6 +36,14 @@ class Product(BaseModel):
     name: str
     quantity: int
     reorder_point: int = 0
+    # Optional catalog fields. On PUT, a field that isn't sent keeps its
+    # current value, so clients that only send name + quantity (like the
+    # IoT listener) don't wipe prices or reorder points.
+    sku: Optional[str] = Field(default=None, max_length=50)
+    unit_price: Optional[float] = Field(default=None, ge=0)
+    unit_cost: Optional[float] = Field(default=None, ge=0)
+    category_id: Optional[int] = None
+    supplier_id: Optional[int] = None
 
 class LoginRequest(BaseModel):
     email: str
@@ -85,43 +100,101 @@ def home():
 def health():
     return {"status": "ok"}
 
+PRODUCT_SELECT = """
+    SELECT
+        p.product_id AS id,
+        p.sku,
+        p.name,
+        c.name AS category,
+        sup.name AS supplier,
+        p.category_id,
+        p.supplier_id,
+        CAST(p.unit_cost AS DOUBLE) AS unit_cost,
+        CAST(p.unit_price AS DOUBLE) AS unit_price,
+        p.reorder_point,
+        CAST(COALESCE(SUM(sm.quantity), 0) AS SIGNED) AS quantity,
+        p.is_active = 1 AS is_active
+    FROM products p
+    LEFT JOIN categories c ON c.category_id = p.category_id
+    LEFT JOIN suppliers sup ON sup.supplier_id = p.supplier_id
+    LEFT JOIN stock_movements sm ON sm.product_id = p.product_id
+    WHERE p.is_active = 1
+"""
+
+PRODUCT_GROUP_BY = """
+    GROUP BY p.product_id, p.sku, p.name, c.name, sup.name, p.category_id,
+             p.supplier_id, p.unit_cost, p.unit_price, p.reorder_point, p.is_active
+"""
+
+
+def _clean_product(row):
+    row["is_active"] = bool(row["is_active"])
+    return row
+
+
 @app.get("/products", dependencies=[Depends(get_current_user)])
 def get_products():
     connection = get_db_connection()
     cursor = connection.cursor(dictionary=True)
 
     try:
-        cursor.execute("""
-            SELECT
-                p.product_id AS id,
-                p.name,
-                COALESCE(SUM(sm.quantity), 0) AS quantity
-            FROM products p
-            LEFT JOIN stock_movements sm
-                ON p.product_id = sm.product_id
-                WHERE p.is_active = 1
-            GROUP BY p.product_id, p.name
-            ORDER BY p.product_id
-        """)
-
-        return cursor.fetchall()
+        cursor.execute(PRODUCT_SELECT + PRODUCT_GROUP_BY + " ORDER BY p.product_id")
+        return [_clean_product(row) for row in cursor.fetchall()]
 
     finally:
         cursor.close()
         connection.close()
+
+
 @app.get("/products/{product_id}", dependencies=[Depends(get_current_user)])
 def get_product(product_id: int):
-    products = get_products()
+    connection = get_db_connection()
+    cursor = connection.cursor(dictionary=True)
 
-    for product in products:
-        if product["id"] == product_id:
-            return product
+    try:
+        cursor.execute(
+            PRODUCT_SELECT + " AND p.product_id = %s " + PRODUCT_GROUP_BY,
+            (product_id,)
+        )
+        row = cursor.fetchone()
 
-    raise HTTPException(status_code=404, detail="Product not found")
+        if row is None:
+            raise HTTPException(status_code=404, detail="Product not found")
 
-@app.post("/products", dependencies=[Depends(require_owner)])
-def add_product(product: Product):
-    if product.quantity < 0:    
+        return _clean_product(row)
+
+    finally:
+        cursor.close()
+        connection.close()
+
+
+def _check_product_fields(product: Product, cursor):
+    if product.reorder_point < 0:
+        raise HTTPException(
+            status_code=400,
+            detail="Reorder point cannot be negative"
+        )
+
+    if product.category_id is not None:
+        cursor.execute(
+            "SELECT category_id FROM categories WHERE category_id = %s",
+            (product.category_id,)
+        )
+        if cursor.fetchone() is None:
+            raise HTTPException(status_code=404, detail="Category not found")
+
+    if product.supplier_id is not None:
+        cursor.execute(
+            "SELECT supplier_id FROM suppliers WHERE supplier_id = %s AND is_active = 1",
+            (product.supplier_id,)
+        )
+        if cursor.fetchone() is None:
+            raise HTTPException(status_code=404, detail="Supplier not found")
+
+
+@app.post("/products")
+def add_product(product: Product, user: dict = Depends(require_owner)):
+    if product.quantity < 0:
         raise HTTPException(
             status_code=400,
             detail="Quantity cannot be negative"
@@ -132,25 +205,43 @@ def add_product(product: Product):
             status_code=400,
             detail="Reorder point cannot be negative"
         )
+
     connection = get_db_connection()
     cursor = connection.cursor()
 
     try:
-        sku = str(uuid4())
+        _check_product_fields(product, cursor)
+
+        # Use the SKU the user typed; generate one only if it's blank
+        sku = (product.sku or "").strip() or f"SKU-{uuid4().hex[:8].upper()}"
+
+        cursor.execute(
+            "SELECT product_id FROM products WHERE sku = %s", (sku,)
+        )
+        if cursor.fetchone() is not None:
+            raise HTTPException(status_code=400, detail="SKU already exists")
 
         cursor.execute("""
-            INSERT INTO products (sku, name, reorder_point)
-            VALUES (%s, %s, %s)
-        """, (sku, product.name, product.reorder_point))
+            INSERT INTO products
+                (sku, name, category_id, supplier_id,
+                 unit_cost, unit_price, reorder_point)
+            VALUES (%s, %s, %s, %s, %s, %s, %s)
+        """, (
+            sku, product.name, product.category_id, product.supplier_id,
+            product.unit_cost or 0, product.unit_price or 0,
+            product.reorder_point
+        ))
 
         product_id = cursor.lastrowid
 
+        # Starting stock is recorded in the ledger, by the logged-in user
         if product.quantity > 0:
             cursor.execute("""
                 INSERT INTO stock_movements
-                    (product_id, user_id, movement_type, quantity)
-                VALUES (%s, %s, %s, %s)
-            """, (product_id, 1, "receive", product.quantity))
+                    (product_id, user_id, movement_type, quantity, note)
+                VALUES (%s, %s, %s, %s, %s)
+            """, (product_id, int(user["sub"]), "receive",
+                  product.quantity, "Starting quantity"))
 
         connection.commit()
 
@@ -158,8 +249,12 @@ def add_product(product: Product):
             "message": "Product added successfully",
             "product": {
                 "id": product_id,
+                "sku": sku,
                 "name": product.name,
-                "quantity": product.quantity
+                "quantity": product.quantity,
+                "reorder_point": product.reorder_point,
+                "unit_price": product.unit_price or 0,
+                "unit_cost": product.unit_cost or 0
             }
         }
 
@@ -172,8 +267,12 @@ def add_product(product: Product):
         connection.close()
 
 
-@app.put("/products/{product_id}", dependencies=[Depends(require_owner)])
-def update_product(product_id: int, updated_product: Product):
+@app.put("/products/{product_id}")
+def update_product(
+    product_id: int,
+    updated_product: Product,
+    user: dict = Depends(require_owner)
+):
     if updated_product.quantity < 0:
         raise HTTPException(
             status_code=400,
@@ -184,11 +283,13 @@ def update_product(product_id: int, updated_product: Product):
     cursor = connection.cursor(dictionary=True)
 
     try:
+        _check_product_fields(updated_product, cursor)
+
         cursor.execute("""
             SELECT product_id
             FROM products
             WHERE product_id = %s
-           AND is_active = 1
+            AND is_active = 1
             FOR UPDATE
         """, (product_id,))
 
@@ -207,18 +308,35 @@ def update_product(product_id: int, updated_product: Product):
         current_quantity = cursor.fetchone()["quantity"]
         difference = updated_product.quantity - current_quantity
 
-        cursor.execute("""
-            UPDATE products
-            SET name = %s
-            WHERE product_id = %s
-        """, (updated_product.name, product_id))
+        # Only update the fields the client actually sent
+        sent = updated_product.model_fields_set
+        columns = {"name": updated_product.name}
+        for field in ("sku", "category_id", "supplier_id",
+                      "unit_cost", "unit_price", "reorder_point"):
+            if field in sent and getattr(updated_product, field) is not None:
+                columns[field] = getattr(updated_product, field)
+
+        if "sku" in columns:
+            cursor.execute(
+                "SELECT product_id FROM products WHERE sku = %s AND product_id <> %s",
+                (columns["sku"], product_id)
+            )
+            if cursor.fetchone() is not None:
+                raise HTTPException(status_code=400, detail="SKU already exists")
+
+        assignments = ", ".join(f"{column} = %s" for column in columns)
+        cursor.execute(
+            f"UPDATE products SET {assignments} WHERE product_id = %s",
+            (*columns.values(), product_id)
+        )
 
         if difference != 0:
             cursor.execute("""
                 INSERT INTO stock_movements
-                    (product_id, user_id, movement_type, quantity)
-                VALUES (%s, %s, %s, %s)
-            """, (product_id, 1, "adjustment", difference))
+                    (product_id, user_id, movement_type, quantity, note)
+                VALUES (%s, %s, %s, %s, %s)
+            """, (product_id, int(user["sub"]), "adjustment",
+                  difference, "Count updated"))
 
         connection.commit()
 
@@ -291,6 +409,7 @@ def get_suppliers():
                 email,
                 phone
             FROM suppliers
+            WHERE is_active = 1
             ORDER BY supplier_id
         """)
 
@@ -366,6 +485,7 @@ def update_supplier(supplier_id: int, updated_supplier: Supplier):
             SELECT supplier_id
             FROM suppliers
             WHERE supplier_id = %s
+            AND is_active = 1
         """, (supplier_id,))
 
         if cursor.fetchone() is None:
@@ -413,9 +533,13 @@ def delete_supplier(supplier_id: int):
     cursor = connection.cursor()
 
     try:
+        # Deactivate instead of DELETE: products and purchase orders still
+        # point to this supplier, so a real DELETE fails on the foreign key.
         cursor.execute("""
-            DELETE FROM suppliers
+            UPDATE suppliers
+            SET is_active = 0
             WHERE supplier_id = %s
+            AND is_active = 1
         """, (supplier_id,))
 
         if cursor.rowcount == 0:
@@ -523,6 +647,7 @@ def add_purchase_order(order: PurchaseOrder):
             SELECT supplier_id
             FROM suppliers
             WHERE supplier_id = %s
+            AND is_active = 1
         """, (order.supplier_id,))
 
         if cursor.fetchone() is None:
@@ -622,6 +747,7 @@ def update_purchase_order(order_id: int, updated_order: PurchaseOrder):
             SELECT supplier_id
             FROM suppliers
             WHERE supplier_id = %s
+            AND is_active = 1
         """, (updated_order.supplier_id,))
 
         if cursor.fetchone() is None:
@@ -874,7 +1000,7 @@ def get_stock_transactions():
         cursor.close()
         connection.close()
 
-@app.get("/low-stock")
+@app.get("/low-stock", dependencies=[Depends(get_current_user)])
 def get_low_stock():
     connection = get_db_connection()
     cursor = connection.cursor(dictionary=True)
@@ -886,10 +1012,14 @@ def get_low_stock():
                 p.sku,
                 p.name,
                 p.reorder_point,
-                s.on_hand
+                CAST(s.on_hand AS SIGNED) AS on_hand,
+                p.supplier_id,
+                sup.name AS supplier
             FROM products p
             JOIN product_stock s
                 ON s.product_id = p.product_id
+            LEFT JOIN suppliers sup
+                ON sup.supplier_id = p.supplier_id
             WHERE p.is_active = TRUE
                 AND s.on_hand <= p.reorder_point
             ORDER BY s.on_hand - p.reorder_point
@@ -901,14 +1031,23 @@ def get_low_stock():
         cursor.close()
         connection.close()
 
-@app.get("/reorder-recommendations")
+
+# Order up to twice the reorder point, so a single sale after the
+# delivery doesn't put the product straight back on the low-stock list.
+# See docs/decisions.md.
+REORDER_TARGET_MULTIPLIER = 2
+
+
+@app.get("/reorder-recommendations", dependencies=[Depends(get_current_user)])
 def get_reorder_recommendations():
     products = get_low_stock()
 
     for product in products:
+        target_level = product["reorder_point"] * REORDER_TARGET_MULTIPLIER
+        product["target_level"] = target_level
         product["recommended_quantity"] = max(
             0,
-            product["reorder_point"] - product["on_hand"]
+            target_level - product["on_hand"]
         )
 
     return products
